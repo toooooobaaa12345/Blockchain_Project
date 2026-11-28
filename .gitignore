@@ -1,0 +1,16 @@
+# Installed dependencies and npm logs
+node_modules/
+npm-debug.log*
+
+# Generated Hardhat files
+artifacts/
+cache/
+coverage/
+coverage.json
+
+# Environment files and credentials
+.env
+.env.*
+*.pem
+*.key
+secrets/

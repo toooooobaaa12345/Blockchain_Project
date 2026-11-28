@@ -1,0 +1,23 @@
+{
+  "name": "societyvault",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A student society treasury with multi-signature approval and timelock governance.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test mocha",
+    "clean": "hardhat clean"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "4.2.3",
+    "@nomicfoundation/hardhat-mocha": "4.0.2",
+    "chai": "6.3.0",
+    "ethers": "6.17.0",
+    "hardhat": "3.23.0",
+    "mocha": "12.0.3"
+  }
+}
