@@ -12,7 +12,7 @@ describe("SocietyVault", function () {
     owners = accounts.slice(0, 5);
     [member, recipient] = accounts.slice(5, 7);
     factory = await ethers.getContractFactory("SocietyVault");
-    vault = await factory.deploy(owners.map((owner) => owner.address), 3);
+    vault = await factory.deploy(owners.map((owner) => owner.address), 3, 60);
     await vault.waitForDeployment();
     amount = ethers.parseEther("1");
   });
@@ -24,16 +24,18 @@ describe("SocietyVault", function () {
   // Inspect receipts directly so no extra assertion plugin is needed.
   async function expectEvent(transaction, name, args) {
     const receipt = await (await transaction).wait();
-    const events = receipt.logs.map((log) => vault.interface.parseLog(log));
+    const events = receipt.logs.map((log) => vault.interface.parseLog(log)).filter((event) => event?.name === name);
     expect(events).to.have.lengthOf(1);
     expect(events[0].name).to.equal(name);
     expect(Array.from(events[0].args)).to.deep.equal(args);
+    return receipt;
   }
 
   describe("Initialization", function () {
     it("stores five equal owners and a threshold of three", async function () {
       expect(await vault.getOwnerCount()).to.equal(5n);
       expect(await vault.requiredApprovals()).to.equal(3n);
+      expect(await vault.timelockDuration()).to.equal(60n);
       for (let i = 0; i < owners.length; i++) {
         expect(await vault.owners(i)).to.equal(owners[i].address);
         expect(await vault.isOwner(owners[i].address)).to.equal(true);
@@ -45,7 +47,7 @@ describe("SocietyVault", function () {
 
     for (const [count, threshold] of [[2, 2], [4, 2], [5, 5]]) {
       it(`supports a configurable ${threshold}-of-${count} treasury`, async function () {
-        const other = await factory.deploy(owners.slice(0, count).map((owner) => owner.address), threshold);
+        const other = await factory.deploy(owners.slice(0, count).map((owner) => owner.address), threshold, 60);
         await other.waitForDeployment();
         expect(await other.getOwnerCount()).to.equal(BigInt(count));
         expect(await other.requiredApprovals()).to.equal(BigInt(threshold));
@@ -55,7 +57,7 @@ describe("SocietyVault", function () {
     for (const count of [0, 1]) {
       it(`rejects ${count} owners`, async function () {
         await assert.rejects(
-          factory.deploy(owners.slice(0, count).map((owner) => owner.address), 2),
+          factory.deploy(owners.slice(0, count).map((owner) => owner.address), 2, 60),
           /At least two owners required/,
         );
       });
@@ -64,7 +66,7 @@ describe("SocietyVault", function () {
     for (const threshold of [0, 1, 6]) {
       it(`rejects an invalid threshold of ${threshold}`, async function () {
         await assert.rejects(
-          factory.deploy(owners.map((owner) => owner.address), threshold),
+          factory.deploy(owners.map((owner) => owner.address), threshold, 60),
           /Invalid approval threshold/,
         );
       });
@@ -72,14 +74,14 @@ describe("SocietyVault", function () {
 
     it("rejects duplicate owners, including non-adjacent duplicates", async function () {
       await assert.rejects(
-        factory.deploy([owners[0].address, owners[1].address, owners[0].address], 2),
+        factory.deploy([owners[0].address, owners[1].address, owners[0].address], 2, 60),
         /Duplicate owner/,
       );
     });
 
     it("rejects a zero-address owner", async function () {
       await assert.rejects(
-        factory.deploy([owners[0].address, ethers.ZeroAddress], 2),
+        factory.deploy([owners[0].address, ethers.ZeroAddress], 2, 60),
         /Owner cannot be zero address/,
       );
     });
@@ -112,6 +114,7 @@ describe("SocietyVault", function () {
       expect(proposal.proposer).to.equal(owners[0].address);
       expect(proposal.approvalCount).to.equal(0n);
       expect(proposal.executed).to.equal(false);
+      expect(proposal.executeAfter).to.equal(0n);
       expect(await vault.approvals(0, owners[0].address)).to.equal(false);
       expect(await vault.getProposalCount()).to.equal(1n);
     });
@@ -245,6 +248,257 @@ describe("SocietyVault", function () {
     }
   });
 
+  describe("Timelock configuration", function () {
+    for (const duration of [1, 120, 3600]) {
+      it(`accepts a configurable duration of ${duration} seconds`, async function () {
+        const other = await factory.deploy(owners.map((owner) => owner.address), 3, duration);
+        await other.waitForDeployment();
+        expect(await other.timelockDuration()).to.equal(BigInt(duration));
+      });
+    }
+
+    it("rejects a zero timelock duration", async function () {
+      await assert.rejects(
+        factory.deploy(owners.map((owner) => owner.address), 3, 0),
+        /Timelock duration must be greater than zero/,
+      );
+    });
+
+    it("uses the configured duration and threshold when activating a timelock", async function () {
+      const other = await factory.deploy(owners.slice(0, 2).map((owner) => owner.address), 2, 120);
+      await other.waitForDeployment();
+      await (await other.submitProposal(recipient.address, amount, "Custom configuration")).wait();
+      await (await other.approveProposal(0)).wait();
+      expect((await other.proposals(0)).executeAfter).to.equal(0n);
+      const receipt = await (await other.connect(owners[1]).approveProposal(0)).wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      expect((await other.proposals(0)).executeAfter).to.equal(BigInt(block.timestamp) + 120n);
+    });
+  });
+
+  describe("Timelock and execution", function () {
+    beforeEach(async function () {
+      await (await member.sendTransaction({ to: await vault.getAddress(), value: amount * 2n })).wait();
+      await (await vault.submitProposal(recipient.address, amount, "Student event")).wait();
+    });
+
+    async function approveThreshold(proposalId = 0) {
+      let receipt;
+      for (const owner of owners.slice(0, 3)) {
+        receipt = await (await vault.connect(owner).approveProposal(proposalId)).wait();
+      }
+      return receipt;
+    }
+
+    // Move the local blockchain clock instantly; no real-time waiting is needed.
+    async function mineAt(timestamp) {
+      await ethers.provider.send("evm_setNextBlockTimestamp", [Number(timestamp)]);
+      await ethers.provider.send("evm_mine", []);
+    }
+
+    it("activates the timelock only at the threshold and emits both events", async function () {
+      for (const owner of owners.slice(0, 2)) {
+        const receipt = await expectEvent(
+          vault.connect(owner).approveProposal(0), "ProposalApproved", [0n, owner.address],
+        );
+        expect(receipt.logs).to.have.lengthOf(1);
+        expect((await vault.proposals(0)).executeAfter).to.equal(0n);
+      }
+      const receipt = await (await vault.connect(owners[2]).approveProposal(0)).wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      const deadline = BigInt(block.timestamp) + 60n;
+      const events = receipt.logs.map((log) => vault.interface.parseLog(log));
+      expect(events.map((event) => event.name)).to.deep.equal(["ProposalApproved", "TimelockActivated"]);
+      expect(Array.from(events[0].args)).to.deep.equal([0n, owners[2].address]);
+      expect(Array.from(events[1].args)).to.deep.equal([0n, deadline]);
+      expect((await vault.proposals(0)).executeAfter).to.equal(deadline);
+    });
+
+    it("keeps the deadline unchanged for additional approvals", async function () {
+      await approveThreshold();
+      const deadline = (await vault.proposals(0)).executeAfter;
+      await mineAt(deadline - 30n);
+      for (const owner of owners.slice(3)) {
+        const receipt = await expectEvent(vault.connect(owner).approveProposal(0), "ProposalApproved", [0n, owner.address]);
+        expect(receipt.logs).to.have.lengthOf(1);
+        expect((await vault.proposals(0)).executeAfter).to.equal(deadline);
+      }
+    });
+
+    for (const count of [0, 1, 2]) {
+      it(`rejects execution with only ${count} approvals`, async function () {
+        for (const owner of owners.slice(0, count)) {
+          await (await vault.connect(owner).approveProposal(0)).wait();
+        }
+        await assert.rejects(vault.executeProposal(0), /Not enough approvals/);
+        expect((await vault.proposals(0)).executed).to.equal(false);
+      });
+    }
+
+    it("rejects execution one second before the deadline", async function () {
+      await approveThreshold();
+      const deadline = (await vault.proposals(0)).executeAfter;
+      await mineAt(deadline - 1n);
+      await assert.rejects(vault.executeProposal.staticCall(0), /Timelock has not expired/);
+      expect((await vault.proposals(0)).executed).to.equal(false);
+      expect(await vault.getBalance()).to.equal(amount * 2n);
+    });
+
+    it("allows an explicit owner transaction exactly at the deadline", async function () {
+      await approveThreshold();
+      const deadline = (await vault.proposals(0)).executeAfter;
+      await ethers.provider.send("evm_setNextBlockTimestamp", [Number(deadline)]);
+      // Supply gas so estimation against the earlier block does not reject the transaction.
+      const receipt = await (await vault.executeProposal(0, { gasLimit: 300000 })).wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      expect(BigInt(block.timestamp)).to.equal(deadline);
+      expect((await vault.proposals(0)).executed).to.equal(true);
+    });
+
+    it("waits for explicit execution, transfers the exact amount, and emits an event", async function () {
+      await approveThreshold();
+      await mineAt((await vault.proposals(0)).executeAfter + 10n);
+      expect((await vault.proposals(0)).executed).to.equal(false);
+      expect(await vault.getBalance()).to.equal(amount * 2n);
+      const recipientBalance = await ethers.provider.getBalance(recipient.address);
+      // Any owner may execute, even one who did not approve this proposal.
+      await expectEvent(
+        vault.connect(owners[4]).executeProposal(0), "ProposalExecuted",
+        [0n, owners[4].address, recipient.address, amount],
+      );
+      expect(await vault.getBalance()).to.equal(amount);
+      expect(await ethers.provider.getBalance(recipient.address)).to.equal(recipientBalance + amount);
+      expect((await vault.proposals(0)).executed).to.equal(true);
+    });
+
+    it("resets an active timelock when support falls below the threshold", async function () {
+      await approveThreshold();
+      const receipt = await expectEvent(vault.revokeApproval(0), "TimelockReset", [0n]);
+      const events = receipt.logs.map((log) => vault.interface.parseLog(log));
+      expect(events.map((event) => event.name)).to.deep.equal(["ApprovalRevoked", "TimelockReset"]);
+      expect(Array.from(events[0].args)).to.deep.equal([0n, owners[0].address]);
+      expect((await vault.proposals(0)).executeAfter).to.equal(0n);
+      expect((await vault.proposals(0)).approvalCount).to.equal(2n);
+      const laterReceipt = await expectEvent(
+        vault.connect(owners[1]).revokeApproval(0), "ApprovalRevoked", [0n, owners[1].address],
+      );
+      expect(laterReceipt.logs).to.have.lengthOf(1);
+    });
+
+    it("preserves the timelock when revocation leaves enough approvals", async function () {
+      await approveThreshold();
+      const deadline = (await vault.proposals(0)).executeAfter;
+      await (await vault.connect(owners[3]).approveProposal(0)).wait();
+      const receipt = await expectEvent(vault.revokeApproval(0), "ApprovalRevoked", [0n, owners[0].address]);
+      expect(receipt.logs).to.have.lengthOf(1);
+      expect((await vault.proposals(0)).approvalCount).to.equal(3n);
+      expect((await vault.proposals(0)).executeAfter).to.equal(deadline);
+      await mineAt(deadline);
+      await (await vault.executeProposal(0)).wait();
+      expect((await vault.proposals(0)).executed).to.equal(true);
+    });
+
+    it("starts a full new waiting period after revocation and reapproval", async function () {
+      await approveThreshold();
+      const oldDeadline = (await vault.proposals(0)).executeAfter;
+      await mineAt(oldDeadline - 30n);
+      await (await vault.revokeApproval(0)).wait();
+      const receipt = await (await vault.approveProposal(0)).wait();
+      const block = await ethers.provider.getBlock(receipt.blockNumber);
+      const newDeadline = (await vault.proposals(0)).executeAfter;
+      expect(newDeadline).to.equal(BigInt(block.timestamp) + 60n);
+      expect(newDeadline > oldDeadline).to.equal(true);
+      const activation = receipt.logs.map((log) => vault.interface.parseLog(log)).find((event) => event.name === "TimelockActivated");
+      expect(Array.from(activation.args)).to.deep.equal([0n, newDeadline]);
+      await mineAt(oldDeadline);
+      await assert.rejects(vault.executeProposal.staticCall(0), /Timelock has not expired/);
+      await mineAt(newDeadline);
+      await (await vault.executeProposal(0)).wait();
+      expect((await vault.proposals(0)).executed).to.equal(true);
+    });
+
+    it("resets an already elapsed timelock if approvals are revoked", async function () {
+      await approveThreshold();
+      await mineAt((await vault.proposals(0)).executeAfter);
+      await (await vault.revokeApproval(0)).wait();
+      expect((await vault.proposals(0)).executeAfter).to.equal(0n);
+      await assert.rejects(vault.executeProposal(0), /Not enough approvals/);
+      await (await vault.approveProposal(0)).wait();
+      await assert.rejects(vault.executeProposal(0), /Timelock has not expired/);
+    });
+
+    it("keeps timelocks independent across proposals", async function () {
+      await approveThreshold();
+      const firstDeadline = (await vault.proposals(0)).executeAfter;
+      await (await vault.submitProposal(recipient.address, amount, "Second event")).wait();
+      await approveThreshold(1);
+      const secondDeadline = (await vault.proposals(1)).executeAfter;
+      expect(secondDeadline > firstDeadline).to.equal(true);
+      await (await vault.revokeApproval(0)).wait();
+      expect((await vault.proposals(0)).executeAfter).to.equal(0n);
+      expect((await vault.proposals(1)).executeAfter).to.equal(secondDeadline);
+    });
+
+    for (const action of ["executeProposal", "approveProposal", "revokeApproval"]) {
+      it(`rejects ${action} after execution`, async function () {
+        await approveThreshold();
+        await mineAt((await vault.proposals(0)).executeAfter);
+        await (await vault.executeProposal(0)).wait();
+        await assert.rejects(vault[action](0), /Proposal already executed/);
+        expect((await vault.proposals(0)).approvalCount).to.equal(3n);
+        expect(await vault.getBalance()).to.equal(amount);
+      });
+    }
+
+    it("rejects execution by a non-owner even when the proposal is ready", async function () {
+      await approveThreshold();
+      await mineAt((await vault.proposals(0)).executeAfter);
+      await assert.rejects(vault.connect(member).executeProposal(0), /Only owners/);
+      expect((await vault.proposals(0)).executed).to.equal(false);
+    });
+
+    for (const id of [1n, 999n]) {
+      it(`rejects execution of invalid proposal ID ${id}`, async function () {
+        await assert.rejects(vault.executeProposal(id), /Invalid proposal ID/);
+      });
+    }
+
+    it("rejects insufficient funds and allows retry after funding", async function () {
+      await (await vault.submitProposal(recipient.address, amount * 3n, "Larger event")).wait();
+      await approveThreshold(1);
+      const deadline = (await vault.proposals(1)).executeAfter;
+      await mineAt(deadline);
+      await assert.rejects(vault.executeProposal(1), /Insufficient treasury balance/);
+      expect((await vault.proposals(1)).executed).to.equal(false);
+      expect((await vault.proposals(1)).executeAfter).to.equal(deadline);
+      await (await member.sendTransaction({ to: await vault.getAddress(), value: amount })).wait();
+      await (await vault.executeProposal(1)).wait();
+      expect(await vault.getBalance()).to.equal(0n);
+    });
+
+    it("rolls back a failed recipient transfer and permits a later retry", async function () {
+      await approveThreshold();
+      const deadline = (await vault.proposals(0)).executeAfter;
+      await mineAt(deadline);
+      const recipientBalance = await ethers.provider.getBalance(recipient.address);
+      // Test-only EVM code: PUSH1 0, PUSH1 0, REVERT. This recipient rejects every payment.
+      await ethers.provider.send("hardhat_setCode", [recipient.address, "0x60006000fd"]);
+      await assert.rejects(async () => {
+        // Supply gas to send the reverting transaction instead of stopping at gas estimation.
+        await (await vault.executeProposal(0, { gasLimit: 300000 })).wait();
+      }, /ETH transfer failed/);
+      expect((await vault.proposals(0)).executed).to.equal(false);
+      expect((await vault.proposals(0)).executeAfter).to.equal(deadline);
+      expect((await vault.proposals(0)).approvalCount).to.equal(3n);
+      expect(await vault.getBalance()).to.equal(amount * 2n);
+      expect(await ethers.provider.getBalance(recipient.address)).to.equal(recipientBalance);
+      await ethers.provider.send("hardhat_setCode", [recipient.address, "0x"]);
+      await (await vault.executeProposal(0)).wait();
+      expect((await vault.proposals(0)).executed).to.equal(true);
+      expect(await vault.getBalance()).to.equal(amount);
+    });
+  });
+
   it("rejects approval and revocation when no proposals exist", async function () {
     await assert.rejects(vault.approveProposal(0), /Invalid proposal ID/);
     await assert.rejects(vault.revokeApproval(0), /Invalid proposal ID/);
@@ -262,9 +516,10 @@ describe("SocietyVault", function () {
       expect(await publicVault.isOwner(owners[i].address)).to.equal(true);
     }
     expect(await publicVault.requiredApprovals()).to.equal(3n);
+    expect(await publicVault.timelockDuration()).to.equal(60n);
     expect(await publicVault.getProposalCount()).to.equal(1n);
     expect(Array.from(await publicVault.proposals(0))).to.deep.equal([
-      recipient.address, amount, "Public description", owners[0].address, 1n, false,
+      recipient.address, amount, "Public description", owners[0].address, 1n, false, 0n,
     ]);
     expect(await publicVault.approvals(0, owners[0].address)).to.equal(true);
     expect(await publicVault.approvals(0, member.address)).to.equal(false);
