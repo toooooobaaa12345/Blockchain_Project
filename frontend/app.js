@@ -75,7 +75,7 @@ async function refresh() {
     if (Number(chain.chainId) !== config.chainId) throw Error("Configured read RPC is on the wrong network.");
     const block = await provider.getBlock("latest");
     const opts = { blockTag: block.number };
-    if (await provider.getCode(config.address, block.number) === "0x") throw Error("No contract at the configured address. Redeploy after restarting Hardhat.");
+    if (await provider.getCode(config.address, block.number) === "0x") throw Error("No contract at the configured address. Check the selected network and deployment configuration.");
     const [funds, count, ownerCount, standard, high, cutoff, delay, life] = await Promise.all([
       vault.getBalance(opts), vault.getProposalCount(opts), vault.getOwnerCount(opts), vault.requiredApprovals(opts), vault.highValueApprovals(opts), vault.highValueThreshold(opts), vault.timelockDuration(opts), vault.proposalLifetime(opts),
     ]);

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>SocietyVault · Sepolia deployment</title>
+<style>
+body{font:15px/1.6 system-ui;background:#f5f6f8;color:#182d32;margin:0;padding:28px}main{max-width:850px;margin:auto;background:white;padding:28px;border:1px solid #e3e8e8;border-radius:16px}h1{margin-top:0}button{font:inherit;padding:10px 16px;border:1px solid #15745c;border-radius:8px;background:#15745c;color:white;cursor:pointer;margin:6px 6px 6px 0}button:disabled{opacity:.45;cursor:not-allowed}code,pre{overflow-wrap:anywhere;white-space:pre-wrap}li{margin:8px 0}#message{background:#eaf5ef;padding:12px;border-radius:8px}a{color:#15745c}small{color:#6b797d}
+</style>
+</head>
+<body><main>
+<h1>Deploy SocietyVault to Sepolia</h1>
+<p>Chain ID <strong>11155111</strong>. Test ETH only. No private key or recovery phrase is requested or stored.</p>
+<h2>Owners, in deployment order</h2><ol id="owners"></ol>
+<p>Standard approvals: <strong>3</strong> · High-value approvals: <strong>4</strong><br>High-value cutoff: <strong>1 ETH</strong> · Timelock: <strong>60 seconds</strong><br>Proposal lifetime: <strong>1800 seconds</strong></p>
+<p>Required deployer: the <strong>President</strong>. Select that account and Ethereum Sepolia in MetaMask.</p>
+<button id="connect">1. Connect MetaMask</button><button id="estimate" disabled>2. Estimate deployment</button>
+<pre id="estimate-details">No estimate yet.</pre>
+<p><small>Sepolia's Glamsterdam upgrade increased state-creation costs. Deployment estimates include execution and state gas, so the total can exceed the 16,777,216 execution-gas cap. This page checks the buffered limit with a read-only constructor simulation; do not manually lower it to the cap.</small></p>
+<p><label><input type="checkbox" id="reviewed" disabled> I reviewed the owners, settings, network and estimated fee.</label></p>
+<button id="deploy" disabled>3. Request deployment signing</button>
+<p id="message" role="status" aria-live="polite">Nothing is deployed automatically. MetaMask will ask for confirmation only after you click step 3.</p>
+<section id="result"></section>
+<small>Fees can change. Gas limit includes a 20% buffer; unused gas is not charged. Deployment sends no ETH into the treasury. After broadcast, do not reload and redeploy while confirmation is pending.</small>
+</main><script type="module" src="./deploy.js"></script></body></html>

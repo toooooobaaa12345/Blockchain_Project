@@ -1,5 +1,45 @@
 # SocietyVault — Development Handoff
 
+## Submission verification (29 November 2026)
+
+- Reviewed all pending deployment changes on `feature/sepolia-deployment`: manual deployment utility/settings/test, static serving routes, Sepolia/local dashboard selection, CSP and documentation. No production Solidity, dependency or Hardhat configuration changes were needed.
+- README now documents objectives, features, architecture, installation, launch/testing commands, verified Sepolia deployment and owners, historical coverage, dependency findings and known limitations. Earlier sections below are development history, not the current Git status or instructions to redeploy.
+- Final verification passed: `npm.cmd run compile` (normal artifacts already current), `npm.cmd test` (**106 passing** including setup), frontend state/deployment tests (**3 passing**) and JavaScript syntax checks. Tests used only disposable in-memory Hardhat state; no transactions were sent to Sepolia or a running local RPC. The existing 175-line production contract is unchanged.
+- The earlier 100% line/statement coverage and eight npm audit findings remain historical; neither coverage nor audit was rerun for finalization. Public-read Sepolia verification from the previous task remains recorded below. Browser/MetaMask governance demonstration and optional Etherscan source publication are still outstanding.
+- Reviewed submission files for credentials and sensitive filenames; none were identified. Only public owner/contract addresses and transaction/bytecode hashes are included. Environment files, credential paths, dependencies, artifacts, coverage and local deployment metadata remain excluded from version control.
+- Release target is `main`. The user explicitly authorized committing deployment changes, merging this feature branch into main and pushing main to GitHub. Consult `git log -1`, `git status --short --branch` and the remote main ref for the exact release commit and synchronization state; older branch snapshots below are historical.
+- No features were added and no contract was redeployed. Live transactions are reserved for the video recording. Keep the remaining scope focused on demonstration and academic assessment.
+
+## Sepolia deployed and dashboard connected (29 November 2026)
+
+- Current branch: `feature/sepolia-deployment`. Preserve uncommitted work; no commit, push, merge or branch switch was performed. Earlier sections below describe historical stages.
+- User deployed SocietyVault on Ethereum Sepolia, chain `11155111`: [contract 0xF02c676C3BF6128B7BB5C13C5a0c64f9074CBBcc](https://sepolia.etherscan.io/address/0xF02c676C3BF6128B7BB5C13C5a0c64f9074CBBcc), [transaction 0x9a612b7ee6b2411da78a5a0c95c5c4fb0f2bd8b5fa1cbf18252024c96cba613b](https://sepolia.etherscan.io/tx/0x9a612b7ee6b2411da78a5a0c95c5c4fb0f2bd8b5fa1cbf18252024c96cba613b), [block 12236882](https://sepolia.etherscan.io/block/12236882).
+- Read-only RPC verification passed: receipt status 1, correct contract address, President as deployer, 233 confirmations at the receipt check, exact compiled creation bytecode/constructor data, and matching runtime with immutable locations accounted for. Gas used: 18,702,237; fee: 0.018702237299235792 Sepolia ETH. This does not claim Etherscan source publication/verification.
+- All five owner addresses and `isOwner` memberships match deploy-settings.js in the requested order: President, Vice President, Treasurer, Student Affairs Representative, Academic Representative. Full addresses are in root README.md. On-chain settings match: standard 3, higher 4, cutoff 1 ETH, timelock 60 seconds, lifetime 1800 seconds.
+- Dashboard defaults to Sepolia using the public, key-free PublicNode RPC. `?network=local` retains Hardhat and loads only the local deployment JSON. CSP adds only the exact Sepolia RPC HTTPS origin. Corrected the missing-contract error so it does not suggest redeploying Sepolia.
+- Launch from the root: `node scripts/serve-frontend.js 8081`, then http://127.0.0.1:8081/?network=sepolia. No wallet or Hardhat node is needed for public reads. Do not redeploy. The user may connect MetaMask on Sepolia for separately authorized actions.
+- Verification: three existing frontend preparation/state tests passed; syntax and diff checks passed. The actual served app.js public-read path ran with live RPC and a minimal DOM test harness (no wallet), showing 0 ETH, 0 proposals, five owners, correct rules and successful bounded history queries at block 12237126. Only chain/block/code/call/log RPC methods were used. Sepolia/local URL selection and RPC CORS preflight passed; static HTML/config/app/ABI routes served correctly. No rendered-browser or new MetaMask signing QA is claimed. Contract tests remain at the prior 106-pass baseline and were not rerun for this configuration change.
+- Files changed in this task: frontend/config.js, frontend/index.html, frontend/app.js, frontend/README.md, README.md and PROJECT_STATUS.md. Production Solidity, dependencies and Hardhat configuration remain unchanged. No redeployment or paid transaction occurred. Remaining work: owner-driven end-to-end demonstration, optional Etherscan source verification, documentation/feasibility assessment and code review/merge only with permission. Public RPC availability/rate limits and the previously recorded security limitations remain.
+
+## Sepolia gas investigation (historical, 29 November 2026)
+
+- Root cause: Sepolia's Glamsterdam state-creation repricing, not coverage instrumentation or incorrect constructor encoding. The installed local Hardhat network defaults to Osaka and does not reproduce these newer gas costs. [Upgrade announcement](https://blog.ethereum.org/en/2026/09/17/glamsterdam-testnet-announcement), [EIP-8037](https://eips.ethereum.org/EIPS/eip-8037).
+- Existing normal, unoptimized Solidity 0.8.28 artifact matches source and compiler output: creation code 14,122 bytes, runtime 11,154 bytes, constructor arguments 384 bytes. Creation-bytecode keccak256: `0x94b18f99c3f776b01379a81aefd3f92a9a8fe81ba4c5f4b7ba0c5eb1a357d992`.
+- Exact configured constructor consumed 2,742,503 gas in a disposable local `debug_traceCall` simulation (no deployment). PublicNode Sepolia independently returned the reported 18,851,835 estimate. Ethers `eth_call` with the exact 22,622,202 buffered limit and fee fields succeeded, returning 11,154 runtime bytes. An estimate constrained to 16,777,216 failed with out-of-gas. Code-deposit state gas alone is 17,065,620 under the new pricing. The execution-only cap must not be used to clamp the combined gas budget.
+- Minimal changes: deploy.js now requires read-only constructor simulation before enabling signing; deploy.html explains total versus execution gas; deploy-settings.test.js additionally checks normal source/compiler-output consistency; frontend/README.md records findings and relaunch instructions. Solidity, configuration, dependencies and the 20% buffer remain unchanged.
+- Verification: three frontend preparation/state tests pass, JavaScript syntax and diff checks pass, mocked page checks confirm simulation success enables review and simulation failure blocks signing. Live read-only Ethers estimate/simulation passed. Other public RPCs were unavailable/restricted, so independent-provider consensus and MetaMask signing are not claimed. Existing 106 contract tests were not rerun for this frontend-only adjustment. No transaction was signed or sent, and no contract was deployed locally or on Sepolia during this investigation.
+- Restart `node scripts/serve-frontend.js 8081`, reload http://127.0.0.1:8081/deploy.html, then connect and estimate. Keep the live estimate and buffer. If wallet tooling rejects the total using the old cap, use Glamsterdam-compatible tooling; do not lower the limit. Deployment still requires separate deliberate user signing.
+
+## Sepolia deployment preparation
+
+- Current branch verified: `feature/sepolia-deployment`. Earlier branch snapshots below are historical.
+- Added frontend/deploy.html, deploy.js, deploy-settings.js and deploy-settings.test.js; extended the static server allowlist to serve the compiled deployment ABI/bytecode and accept an optional port argument. Instructions are in frontend/README.md.
+- All five supplied addresses passed Ethers checksum, uniqueness and nonzero checks; exact order is President, Vice President, Treasurer, Student Affairs Representative, Academic Representative. Public addresses are recorded in deploy-settings.js.
+- Constructor settings: 3 standard approvals, 4 high-value approvals, 1 ETH cutoff, 60-second timelock, 1800-second lifetime. Required signer is President on Sepolia chain 11155111.
+- Connect and Estimate only read wallet/RPC data. Deployment requires a reviewed estimate, explicit signing button and MetaMask confirmation. Live balance, 20% gas-limit buffer, fee budget, two-minute quote age, account/network checks and explicit transaction chain ID are enforced. No private keys or recovery phrases are accessed or stored.
+- Preparation test passes: owner normalization and exact constructor encoding using existing compiled artifact, without any broadcast. JavaScript syntax checks pass. Deployment HTML/scripts/artifact/Ethers routes returned HTTP 200 on port 8081. Browser/MetaMask interaction and live Sepolia fee estimation remain unverified here.
+- No Sepolia deployment occurred. Solidity, dependencies and Hardhat configuration are unchanged. To launch: `node scripts/serve-frontend.js 8081`, then http://127.0.0.1:8081/deploy.html. Port 8080 was already occupied; its server was left alone. Save transaction hash/address/block after a future successful manual deployment; dashboard configuration is a separate step.
+
 ## Objective and working rules
 
 SocietyVault is a university-level blockchain treasury for student societies: multiple executive owners approve ETH spending, followed by a mandatory waiting period before an owner executes payment. Members can publicly inspect treasury information without governance permissions.
@@ -29,7 +69,7 @@ Windows PowerShell; Node.js `24.22.0`, npm `11.19.1`; JavaScript ES modules; Sol
 | `mocha` | 12.0.3 |
 | `chai` | 6.3.0 |
 
-Minimal root setup includes `package.json`, `package-lock.json`, `hardhat.config.js`, `.gitignore`, `AGENTS.md`, and `test/setup.js`. Dependencies are pinned. README and LICENSE were preserved. Dependencies, generated artifacts/caches, environment files and credential paths are ignored. A local frontend is now implemented; no Sepolia deployment exists.
+Minimal root setup includes `package.json`, `package-lock.json`, `hardhat.config.js`, `.gitignore`, `AGENTS.md`, and `test/setup.js`. Dependencies are pinned. LICENSE is preserved; README now includes the verified deployment and launch instructions. Dependencies, generated artifacts/caches, environment files and credential paths are ignored. The frontend supports both local Hardhat and the confirmed Sepolia deployment above.
 
 Use `npm.cmd` / `npx.cmd` because PowerShell blocks the `.ps1` wrappers. Commands: `npm.cmd run compile`, `npm.cmd test`, `npm.cmd run clean`. Earlier sandbox restrictions blocked Hardhat's Windows user lookup and npm network access; approved execution outside the sandbox succeeded.
 
@@ -114,7 +154,7 @@ Last audit (Feature 3; not refreshed for Feature 4): **8 affected packages: 5 hi
 2. Further security testing as time permits; targeted payment reentrancy and timelock bounds are complete.
 3. Cancellation, expiry and tiered approvals are implemented; further extensions require explicit scope and available time.
 4. Plain HTML/CSS/JavaScript frontend implemented; browser signing QA remains.
-5. Sepolia deployment using test ETH only.
+5. Sepolia deployment complete; public-read dashboard verified. Optional explorer source verification remains.
 6. End-to-end demonstration.
 7. Documentation and feasibility assessment.
 
