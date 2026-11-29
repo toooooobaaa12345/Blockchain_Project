@@ -8,11 +8,11 @@ SocietyVault is a university-level blockchain treasury for student societies: mu
 
 ## Git state at handoff
 
-- Current branch: `feature/extensions`, tracking `origin/feature/extensions`.
+- Current branch: `feature/interface`, tracking `origin/feature/interface`.
 - Remote: `https://github.com/toooooobaaa12345/Blockchain_Project.git`.
-- Local `main`, `feature/testing`, and `feature/extensions`, plus their recorded remote-tracking branches, point to `0cd4efe` (Feature 3). Features 1-3 are on main. `feature/timelock` remains at `e274c73`. Formal review status is not established by Git history.
+- Local main, feature/extensions and feature/interface (and recorded remote-tracking counterparts) point to f47af7f: Feature 4. Features 1-4 are on main.
 - `feature/core-treasury` remains at `1f679e8` (Feature 1).
-- **Feature 4 is implemented but uncommitted**: governance extensions, updated tests, and this handoff. Preserve working-tree changes; review and merge require explicit permission.
+- Feature 5 frontend and local scripts are uncommitted. Preserve the supplied frontend/SocietyVault.html reference; it is not served. Review and merge require explicit permission.
 - `feature/first-practice` and its remote-tracking branch remain from earlier Git practice.
 - Recheck Git state when resuming; remote-tracking information has not been refreshed for this handoff.
 
@@ -29,7 +29,7 @@ Windows PowerShell; Node.js `24.22.0`, npm `11.19.1`; JavaScript ES modules; Sol
 | `mocha` | 12.0.3 |
 | `chai` | 6.3.0 |
 
-Minimal root setup includes `package.json`, `package-lock.json`, `hardhat.config.js`, `.gitignore`, `AGENTS.md`, and `test/setup.js`. Dependencies are pinned. README and LICENSE were preserved. Dependencies, generated artifacts/caches, environment files and credential paths are ignored. No frontend or Sepolia deployment exists.
+Minimal root setup includes `package.json`, `package-lock.json`, `hardhat.config.js`, `.gitignore`, `AGENTS.md`, and `test/setup.js`. Dependencies are pinned. README and LICENSE were preserved. Dependencies, generated artifacts/caches, environment files and credential paths are ignored. A local frontend is now implemented; no Sepolia deployment exists.
 
 Use `npm.cmd` / `npx.cmd` because PowerShell blocks the `.ps1` wrappers. Commands: `npm.cmd run compile`, `npm.cmd test`, `npm.cmd run clean`. Earlier sandbox restrictions blocked Hardhat's Windows user lookup and npm network access; approved execution outside the sandbox succeeded.
 
@@ -110,12 +110,24 @@ Last audit (Feature 3; not refreshed for Feature 4): **8 affected packages: 5 hi
 
 ## Remaining roadmap
 
-1. Review Feature 4 and merge into `main` with explicit permission.
+1. Review Feature 5, complete browser/MetaMask validation, and merge with explicit permission.
 2. Further security testing as time permits; targeted payment reentrancy and timelock bounds are complete.
 3. Cancellation, expiry and tiered approvals are implemented; further extensions require explicit scope and available time.
-4. Simple HTML, CSS and JavaScript frontend.
+4. Plain HTML/CSS/JavaScript frontend implemented; browser signing QA remains.
 5. Sepolia deployment using test ETH only.
 6. End-to-end demonstration.
 7. Documentation and feasibility assessment.
 
-Resume with `AGENTS.md`, this file, Git status, and the uncommitted Feature 4 diff. Do not start another feature without instructions.
+Resume with `AGENTS.md`, this file, Git status, and the uncommitted Feature 5 files. Do not start another feature without instructions.
+
+## Feature 5: frontend handoff
+
+- Functional dashboard: frontend/index.html preserves the supplied mockup CSS/layout/colors, with app.js for Ethers v6 interactions, config.js for public network settings, and state.js for status/action rules. No simulated roles, funds, proposals or approvals are used. Owner labels follow deployment order, including Student Affairs Representative and Academic Representative.
+- Public RPC reads work without a wallet. MetaMask signs deposits and owner actions; account/network changes and wrong-chain messages are handled. Owner permissions, cancellation window, terminal-status precedence, expiry, per-proposal approval requirements and funds checks match the contract; on-chain validation remains authoritative.
+- Dashboard refreshes every 10 seconds and after confirmation. Countdown uses latest blockchain time, not a simulated clock. History is the latest 20 events in at most 2,000 blocks with 500-block queries. All proposals are read for accurate totals; this is appropriate for the small demonstration, not a large treasury.
+- CSP uses same-origin scripts and only same-origin/local RPC connections by default. Future Sepolia needs a public RPC URL and its exact origin added to connect-src. No private keys or secret API credentials are stored.
+- scripts/serve-frontend.js is a local-only static allowlist server, including routes for the existing Ethers browser bundle and compiled ABI. No backend API or added dependency. scripts/local-node.js starts local Hardhat without printing keys; scripts/deploy-local.js deploys only on chain 31337 and writes ignored public deployment.local.json.
+- Launch from repository root: npm.cmd run compile; then node scripts/local-node.js in one terminal; node scripts/deploy-local.js in another; node scripts/serve-frontend.js in a third. Open http://127.0.0.1:8080. See frontend/README.md for MetaMask and future network configuration.
+- Verification: npm.cmd test passed all 106 contract tests; node --test frontend/state.test.js passed 2 status/permissions tests; node --check frontend/app.js passed. Static HTTP returned 200. node scripts/test-frontend-local.js passed real local deployment/read/deposit/proposal/approval/cancel/execute/balance/event and static allowlist checks.
+- Browser automation host was unavailable. Rendered visual QA and interactive MetaMask connection, rejection, account/network switching and signing remain unverified. Code handles these paths, but they require manual browser testing. No claim of end-to-end MetaMask validation.
+- Only local test-chain deployment was performed. Local verification services were stopped after testing; restart and redeploy for your demonstration. Production Solidity, dependencies, Hardhat configuration and existing tests are unchanged. Prior coverage and audit figures remain historical; neither was rerun for the frontend.

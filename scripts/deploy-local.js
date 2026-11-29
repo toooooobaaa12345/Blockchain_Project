@@ -1,0 +1,12 @@
+import { JsonRpcProvider, ContractFactory, parseEther } from "ethers";
+import { readFile, writeFile } from "node:fs/promises";
+const provider = new JsonRpcProvider("http://127.0.0.1:8545");
+if ((await provider.getNetwork()).chainId !== 31337n) throw Error("Local Hardhat network only.");
+const artifact = JSON.parse(await readFile(new URL("../artifacts/contracts/SocietyVault.sol/SocietyVault.json",import.meta.url),"utf8"));
+const owners = await Promise.all([0,1,2,3,4].map(async i => (await provider.getSigner(i)).getAddress()));
+const vault = await new ContractFactory(artifact.abi,artifact.bytecode,await provider.getSigner(0)).deploy(owners,3,60,1800,parseEther("1"),4);
+const receipt = await vault.deploymentTransaction().wait();
+const address = await vault.getAddress();
+await writeFile(new URL("../frontend/deployment.local.json",import.meta.url),JSON.stringify({address,deploymentBlock:receipt.blockNumber},null,2));
+console.log(`Local contract: ${address}. Dashboard configuration written; no private keys stored.`);
+provider.destroy();
