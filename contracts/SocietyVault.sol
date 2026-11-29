@@ -10,12 +10,18 @@ contract SocietyVault {
         uint256 approvalCount;
         bool executed;
         uint256 executeAfter;
+        bool cancelled;
+        uint256 expiresAt;
+        uint256 approvalsRequired;
     }
 
     address[] public owners;
     mapping(address => bool) public isOwner;
     uint256 public immutable requiredApprovals;
     uint256 public immutable timelockDuration;
+    uint256 public immutable proposalLifetime;
+    uint256 public immutable highValueThreshold;
+    uint256 public immutable highValueApprovals;
     bool private executing;
     Proposal[] public proposals;
     // Each owner can contribute at most one approval to each proposal.
@@ -33,10 +39,20 @@ contract SocietyVault {
     event ApprovalRevoked(uint256 indexed proposalId, address indexed owner);
     event TimelockActivated(uint256 indexed proposalId, uint256 executeAfter);
     event TimelockReset(uint256 indexed proposalId);
+    event ProposalCancelled(uint256 indexed proposalId, address indexed proposer);
     event ProposalExecuted(uint256 indexed proposalId, address indexed executor, address indexed recipient, uint256 amount);
 
     modifier onlyOwner() {
         require(isOwner[msg.sender], "Only owners");
+        _;
+    }
+
+    // Final statuses take precedence; expiry is derived from time, not a transaction.
+    modifier activeProposal(uint256 proposalId) {
+        require(proposalId < proposals.length, "Invalid proposal ID");
+        require(!proposals[proposalId].executed, "Proposal already executed");
+        require(!proposals[proposalId].cancelled, "Proposal cancelled");
+        require(block.timestamp < proposals[proposalId].expiresAt, "Proposal expired");
         _;
     }
 
@@ -48,11 +64,15 @@ contract SocietyVault {
         executing = false;
     }
 
-    constructor(address[] memory initialOwners, uint256 threshold, uint256 duration) {
+    constructor(
+        address[] memory initialOwners, uint256 threshold, uint256 duration,
+        uint256 lifetime, uint256 valueCutoff, uint256 higherApprovals
+    ) {
         require(initialOwners.length >= 2, "At least two owners required");
         require(threshold >= 2 && threshold <= initialOwners.length, "Invalid approval threshold");
         require(duration > 0, "Timelock duration must be greater than zero");
         require(duration <= 365 days, "Timelock duration exceeds 365 days");
+        require(lifetime > duration && lifetime <= 730 days, "Invalid proposal lifetime");
 
         for (uint256 i = 0; i < initialOwners.length; i++) {
             address owner = initialOwners[i];
@@ -61,8 +81,13 @@ contract SocietyVault {
             isOwner[owner] = true;
             owners.push(owner);
         }
+        require(valueCutoff > 0, "High value threshold must be positive");
+        require(higherApprovals > threshold && higherApprovals <= initialOwners.length, "Invalid high value approvals");
         requiredApprovals = threshold;
         timelockDuration = duration;
+        proposalLifetime = lifetime;
+        highValueThreshold = valueCutoff;
+        highValueApprovals = higherApprovals;
     }
 
     // Anyone can fund the treasury; depositing does not grant governance rights.
@@ -76,14 +101,14 @@ contract SocietyVault {
 
         uint256 proposalId = proposals.length;
         // Submission does not count as an approval, including for the proposer.
-        proposals.push(Proposal(recipient, amount, description, msg.sender, 0, false, 0));
+        // Freeze the tier and expiry when submitted; later votes cannot extend the lifetime.
+        uint256 needed = amount >= highValueThreshold ? highValueApprovals : requiredApprovals;
+        proposals.push(Proposal(recipient, amount, description, msg.sender, 0, false, 0, false, block.timestamp + proposalLifetime, needed));
         emit ProposalSubmitted(proposalId, msg.sender, recipient, amount, description);
     }
 
-    function approveProposal(uint256 proposalId) external onlyOwner {
-        require(proposalId < proposals.length, "Invalid proposal ID");
+    function approveProposal(uint256 proposalId) external onlyOwner activeProposal(proposalId) {
         Proposal storage proposal = proposals[proposalId];
-        require(!proposal.executed, "Proposal already executed");
         require(!approvals[proposalId][msg.sender], "Already approved");
 
         approvals[proposalId][msg.sender] = true;
@@ -91,16 +116,14 @@ contract SocietyVault {
         emit ProposalApproved(proposalId, msg.sender);
 
         // Start the wait only when approvals reach the threshold, not on extra approvals.
-        if (proposal.approvalCount == requiredApprovals) {
+        if (proposal.approvalCount == proposal.approvalsRequired) {
             proposal.executeAfter = block.timestamp + timelockDuration;
             emit TimelockActivated(proposalId, proposal.executeAfter);
         }
     }
 
-    function revokeApproval(uint256 proposalId) external onlyOwner {
-        require(proposalId < proposals.length, "Invalid proposal ID");
+    function revokeApproval(uint256 proposalId) external onlyOwner activeProposal(proposalId) {
         Proposal storage proposal = proposals[proposalId];
-        require(!proposal.executed, "Proposal already executed");
         require(approvals[proposalId][msg.sender], "No approval to revoke");
 
         approvals[proposalId][msg.sender] = false;
@@ -108,17 +131,23 @@ contract SocietyVault {
         emit ApprovalRevoked(proposalId, msg.sender);
 
         // Losing enough approvals cancels the wait; regaining them starts a fresh wait.
-        if (proposal.approvalCount < requiredApprovals && proposal.executeAfter != 0) {
+        if (proposal.approvalCount < proposal.approvalsRequired && proposal.executeAfter != 0) {
             proposal.executeAfter = 0;
             emit TimelockReset(proposalId);
         }
     }
 
-    function executeProposal(uint256 proposalId) external onlyOwner nonReentrant {
-        require(proposalId < proposals.length, "Invalid proposal ID");
+    function cancelProposal(uint256 proposalId) external onlyOwner activeProposal(proposalId) {
         Proposal storage proposal = proposals[proposalId];
-        require(!proposal.executed, "Proposal already executed");
-        require(proposal.approvalCount >= requiredApprovals, "Not enough approvals");
+        require(msg.sender == proposal.proposer, "Only proposer can cancel");
+        require(proposal.executeAfter != 0 && block.timestamp < proposal.executeAfter, "Cancellation requires active timelock");
+        proposal.cancelled = true;
+        emit ProposalCancelled(proposalId, msg.sender);
+    }
+
+    function executeProposal(uint256 proposalId) external onlyOwner nonReentrant activeProposal(proposalId) {
+        Proposal storage proposal = proposals[proposalId];
+        require(proposal.approvalCount >= proposal.approvalsRequired, "Not enough approvals");
         require(proposal.executeAfter != 0, "Timelock not activated");
         require(block.timestamp >= proposal.executeAfter, "Timelock has not expired");
         require(address(this).balance >= proposal.amount, "Insufficient treasury balance");

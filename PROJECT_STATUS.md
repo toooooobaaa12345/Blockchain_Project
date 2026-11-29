@@ -8,11 +8,11 @@ SocietyVault is a university-level blockchain treasury for student societies: mu
 
 ## Git state at handoff
 
-- Current branch: `feature/testing`, tracking `origin/feature/testing`.
+- Current branch: `feature/extensions`, tracking `origin/feature/extensions`.
 - Remote: `https://github.com/toooooobaaa12345/Blockchain_Project.git`.
-- Local `main`, `feature/timelock`, and `feature/testing`, plus their recorded remote-tracking branches, point to `e274c73` (Feature 2). Feature 2 is now on main; the previous handoff's pending-merge note is stale. Formal review status is not established by Git history.
+- Local `main`, `feature/testing`, and `feature/extensions`, plus their recorded remote-tracking branches, point to `0cd4efe` (Feature 3). Features 1-3 are on main. `feature/timelock` remains at `e274c73`. Formal review status is not established by Git history.
 - `feature/core-treasury` remains at `1f679e8` (Feature 1).
-- **Feature 3 is implemented but uncommitted**: contract hardening, tests, one test-only receiver, and this updated handoff. Preserve working-tree changes; review and merge require explicit permission.
+- **Feature 4 is implemented but uncommitted**: governance extensions, updated tests, and this handoff. Preserve working-tree changes; review and merge require explicit permission.
 - `feature/first-practice` and its remote-tracking branch remain from earlier Git practice.
 - Recheck Git state when resuming; remote-tracking information has not been refreshed for this handoff.
 
@@ -37,11 +37,11 @@ Use `npm.cmd` / `npx.cmd` because PowerShell blocks the `.ps1` wrappers. Command
 
 Five equal-authority owners represent the President, Vice President, Treasurer, Student Affairs Representative and Academic Representative. These are demonstration labels, not separate on-chain roles.
 
-Demonstration settings: **3 approvals out of 5 owners; 60-second timelock**. Owners, threshold and duration are constructor parameters, not hardcoded. At least two unique nonzero owners and two approvals are required; threshold cannot exceed owner count. Duration must be between 1 and 31,536,000 seconds (365 days), inclusive.
+Demonstration settings: **below 1 ETH: 3-of-5 approvals; at least 1 ETH: 4-of-5; 60-second timelock; 1,800-second proposal lifetime**. All settings are constructor-configurable. Standard approvals must be at least two; higher approvals must exceed standard approvals and not exceed owner count, so valid tiered configurations require at least three owners. Duration is 1 through 31,536,000 seconds (365 days). Lifetime must exceed duration and be at most 63,072,000 seconds (730 days). The positive amount cutoff is in wei.
 
 ## Completed features and contract API
 
-Single main contract: `contracts/SocietyVault.sol`, currently **146 lines including comments and blank lines**, up from 136. Separate test-only helper: `contracts/test/ReentrantRecipient.sol` (35 lines); never deploy this unrestricted helper outside local tests.
+Single main contract: `contracts/SocietyVault.sol`, currently **175 lines including comments and blank lines**, up from the Feature 3 baseline of 146. Separate unchanged test-only helper: `contracts/test/ReentrantRecipient.sol` (35 lines); never deploy this unrestricted helper outside local tests.
 
 **Feature 1 — Core Treasury:** anyone can deposit ETH; only owners submit, approve or revoke proposals. Proposal IDs start at zero. Submission grants no automatic approval. Duplicate approvals, invalid inputs/IDs and unauthorized actions are rejected. Public reads and events provide transparency.
 
@@ -49,19 +49,20 @@ Single main contract: `contracts/SocietyVault.sol`, currently **146 lines includ
 
 | Function | Purpose |
 |---|---|
-| `constructor(initialOwners, threshold, duration)` | Validate and initialize governance |
+| `constructor(initialOwners, threshold, duration, lifetime, valueCutoff, higherApprovals)` | Validate and initialize governance |
 | `receive()` | Accept ETH and emit a deposit event |
 | `submitProposal(recipient, amount, description)` | Create an unapproved proposal |
 | `approveProposal(proposalId)` | Record approval and activate the timer at threshold |
 | `revokeApproval(proposalId)` | Remove approval and reset the timer if needed |
 | `executeProposal(proposalId)` | Check eligibility/funds and transfer ETH once |
+| `cancelProposal(proposalId)` | Original owner/proposer cancels during an active, unelapsed timelock |
 | `getBalance()`, `getOwnerCount()`, `getProposalCount()` | Public balance and array lengths |
 
-Important public state: `owners` array, `isOwner` mapping, immutable `requiredApprovals` and `timelockDuration`, `proposals` array, and nested `approvals[proposalId][owner]` mapping. `Proposal` contains recipient, amount, description, proposer, approvalCount, executed and executeAfter. Solidity supplies getters for public state.
+Important public state: `owners`, `isOwner`, immutable `requiredApprovals`, `timelockDuration`, `proposalLifetime`, `highValueThreshold`, `highValueApprovals`, `proposals`, and `approvals[proposalId][owner]`. `Proposal` contains recipient, amount, description, proposer, approvalCount, executed, executeAfter, cancelled, expiresAt and approvalsRequired. Solidity supplies public getters. The private execution lock is retained.
 
-Events: `Deposit`, `ProposalSubmitted`, `ProposalApproved`, `ApprovalRevoked`, `TimelockActivated`, `TimelockReset`, `ProposalExecuted`.
+Events: `Deposit`, `ProposalSubmitted`, `ProposalApproved`, `ApprovalRevoked`, `TimelockActivated`, `TimelockReset`, `ProposalExecuted`, `ProposalCancelled`.
 
-## Feature 3 and latest verification
+## Feature 3 baseline (historical verification)
 
 - Added a private boolean `executing` and a short `nonReentrant` modifier on `executeProposal()`. All nested payment executions are rejected while a payment is in progress. The lock clears after success; a revert rolls back the lock automatically. Existing checks-effects-interactions remain intact.
 - Added constructor validation limiting timelocks to 365 days; no dependency or configuration changes.
@@ -72,11 +73,23 @@ Events: `Deposit`, `ProposalSubmitted`, `ProposalApproved`, `ApprovalRevoked`, `
 - Execution follows checks-effects-interactions: set `executed` before a checked low-level ETH call. Failed calls revert the flag and transfer. Executed proposals cannot be approved, revoked or executed again.
 - Same-proposal reentrancy attempts repeat the current payment; cross-proposal attempts execute a different eligible payment during the callback. Both are now tested and blocked by the guard. Other owner-authorized callbacks (submission, approval, revocation), read-only callbacks, and gas-exhausting recipients remain outside these targeted tests. The guard does not eliminate all callback risks.
 - Simple rejecting-recipient transfers and a receiver that rejects after a blocked nested call are tested; both roll back balances and proposal state and allow retry.
-- Proposals may exceed current funds; execution checks the balance. Failed execution can be retried. No cancellation, expiry, tiered approvals, dynamic owners or ERC-20 support exists.
+- Proposals may exceed current funds; execution checks the balance. Failed execution can be retried while the proposal remains active. Dynamic owners and ERC-20 support are absent.
+
+## Feature 4: governance extensions
+
+- Cancellation: only the original authorized proposer can cancel while `executeAfter != 0` and `block.timestamp < executeAfter`. Cancellation sets a boolean and emits `ProposalCancelled`; it preserves votes, counts and timestamps. Cancelled proposals reject further voting, cancellation and execution.
+- Expiry: `expiresAt` is fixed at submission plus the immutable lifetime. No transaction is needed to expire a proposal. All proposal governance actions reject at or after expiry; reads remain public. Executed and cancelled states take precedence over expiry. Expiry is derived rather than stored as another boolean.
+- Tiers: `approvalsRequired` is stored at submission using `amount >= highValueThreshold` for the higher tier. Activation, reset and execution use this proposal-specific value.
+- A shared `activeProposal` modifier centralizes ID/status/expiry checks. Execution retains owner checks, the reentrancy lock, checks-effects-interactions and checked ETH transfer rollback.
+- Compatibility: constructor has three new arguments and the public proposal tuple has three new fields. Two-owner treasuries and standard unanimity are no longer valid because a strictly higher tier is mandatory. Their old successful initialization cases were replaced with valid configurable tiers and explicit rejection tests. Other baseline tests use 0.1 ETH to retain their standard-tier behavior.
+- Compilation succeeded with Solidity 0.8.28. **106 tests pass** (68 adapted baseline cases plus 38 new cases). Tests cover cancellation authorization/windows/history, expiry equality and status precedence, immutable expiry under resets, tier configuration and exact cutoff, higher-tier activation/reset, and retained execution/reentrancy safeguards.
+- Full coverage run (`npx.cmd --no-install hardhat test mocha --coverage`) also passed all 106 tests: **100% lines and statements** for the main contract and unchanged test helper. Report: `coverage/html`. No branch-coverage or complete-security claim is implied.
+- Normal-build gas (`npm.cmd test -- --gas-stats`), min/average/max: submit 177,060/191,556/194,304; approve 64,811/78,228/88,799; revoke 40,225/43,516/45,025; cancel 59,426/59,426/59,426; execute 79,276/96,012/201,986. These are local test observations, including callback cases, not fixed transaction costs.
+- Design limits: late approvals can produce eligibility after expiry; such proposals cannot execute and must be resubmitted. Cancellation is unavailable before activation, after a reset, or at/after eligibility. Cancelled/expired records are never deleted. Read-only and other owner-authorized callbacks and gas-exhausting recipients remain outside targeted security testing; this is not a comprehensive audit.
 
 ## Dependency review
 
-Fresh `npm.cmd audit --json`: **8 affected packages: 5 high, 3 moderate**, originating from three advisories, not eight independent exploits. No dependencies or lockfile were changed.
+Last audit (Feature 3; not refreshed for Feature 4): **8 affected packages: 5 high, 3 moderate**, originating from three advisories, not eight independent exploits. No dependencies or lockfile were changed.
 
 | Affected package (installed) | Severity | Advisory source |
 |---|---|---|
@@ -97,12 +110,12 @@ Fresh `npm.cmd audit --json`: **8 affected packages: 5 high, 3 moderate**, origi
 
 ## Remaining roadmap
 
-1. Review Feature 3 and merge into `main` with explicit permission; verify any outstanding Feature 2 review.
+1. Review Feature 4 and merge into `main` with explicit permission.
 2. Further security testing as time permits; targeted payment reentrancy and timelock bounds are complete.
-3. Selected optional extensions, only if time permits and explicitly requested.
+3. Cancellation, expiry and tiered approvals are implemented; further extensions require explicit scope and available time.
 4. Simple HTML, CSS and JavaScript frontend.
 5. Sepolia deployment using test ETH only.
 6. End-to-end demonstration.
 7. Documentation and feasibility assessment.
 
-Resume with `AGENTS.md`, this file, Git status, and the uncommitted Feature 3 diff. Do not start another feature without instructions.
+Resume with `AGENTS.md`, this file, Git status, and the uncommitted Feature 4 diff. Do not start another feature without instructions.
