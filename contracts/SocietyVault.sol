@@ -16,6 +16,7 @@ contract SocietyVault {
     mapping(address => bool) public isOwner;
     uint256 public immutable requiredApprovals;
     uint256 public immutable timelockDuration;
+    bool private executing;
     Proposal[] public proposals;
     // Each owner can contribute at most one approval to each proposal.
     mapping(uint256 => mapping(address => bool)) public approvals;
@@ -39,10 +40,19 @@ contract SocietyVault {
         _;
     }
 
+    // Lock all payment execution while a recipient's callback is running.
+    modifier nonReentrant() {
+        require(!executing, "Reentrant execution");
+        executing = true;
+        _;
+        executing = false;
+    }
+
     constructor(address[] memory initialOwners, uint256 threshold, uint256 duration) {
         require(initialOwners.length >= 2, "At least two owners required");
         require(threshold >= 2 && threshold <= initialOwners.length, "Invalid approval threshold");
         require(duration > 0, "Timelock duration must be greater than zero");
+        require(duration <= 365 days, "Timelock duration exceeds 365 days");
 
         for (uint256 i = 0; i < initialOwners.length; i++) {
             address owner = initialOwners[i];
@@ -104,7 +114,7 @@ contract SocietyVault {
         }
     }
 
-    function executeProposal(uint256 proposalId) external onlyOwner {
+    function executeProposal(uint256 proposalId) external onlyOwner nonReentrant {
         require(proposalId < proposals.length, "Invalid proposal ID");
         Proposal storage proposal = proposals[proposalId];
         require(!proposal.executed, "Proposal already executed");

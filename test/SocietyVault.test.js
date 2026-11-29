@@ -249,6 +249,23 @@ describe("SocietyVault", function () {
   });
 
   describe("Timelock configuration", function () {
+    for (const duration of [365 * 24 * 60 * 60 - 1, 365 * 24 * 60 * 60]) {
+      it(`accepts duration ${duration} at the upper boundary`, async function () {
+        const other = await factory.deploy(owners.map((owner) => owner.address), 3, duration);
+        await other.waitForDeployment();
+        expect(await other.timelockDuration()).to.equal(BigInt(duration));
+      });
+    }
+
+    for (const duration of [31536001n, (1n << 256n) - 1n]) {
+      it(`rejects duration ${duration} above the maximum`, async function () {
+        await assert.rejects(
+          factory.deploy(owners.map((owner) => owner.address), 3, duration),
+          /Timelock duration exceeds 365 days/,
+        );
+      });
+    }
+
     for (const duration of [1, 120, 3600]) {
       it(`accepts a configurable duration of ${duration} seconds`, async function () {
         const other = await factory.deploy(owners.map((owner) => owner.address), 3, duration);
@@ -496,6 +513,74 @@ describe("SocietyVault", function () {
       await (await vault.executeProposal(0)).wait();
       expect((await vault.proposals(0)).executed).to.equal(true);
       expect(await vault.getBalance()).to.equal(amount);
+    });
+  });
+
+  describe("Reentrancy protection", function () {
+    let attacker, attackerAddress;
+
+    beforeEach(async function () {
+      attacker = await ethers.deployContract("ReentrantRecipient");
+      await attacker.waitForDeployment();
+      attackerAddress = await attacker.getAddress();
+      // The recipient is an actual owner, so onlyOwner cannot mask a missing guard.
+      vault = await factory.deploy([...owners.slice(0, 4).map((owner) => owner.address), attackerAddress], 3, 60);
+      await vault.waitForDeployment();
+      await (await member.sendTransaction({ to: await vault.getAddress(), value: amount * 3n })).wait();
+      await (await vault.submitProposal(attackerAddress, amount, "Callback recipient")).wait();
+      await (await vault.submitProposal(recipient.address, amount, "Second eligible payment")).wait();
+      for (const id of [0, 1]) {
+        for (const owner of owners.slice(0, 3)) {
+          await (await vault.connect(owner).approveProposal(id)).wait();
+        }
+      }
+      await ethers.provider.send("evm_setNextBlockTimestamp", [Number((await vault.proposals(1)).executeAfter)]);
+      await ethers.provider.send("evm_mine", []);
+    });
+
+    for (const target of [0, 1]) {
+      it(`blocks ${target === 0 ? "same-proposal" : "cross-proposal"} reentry while allowing the outer payment`, async function () {
+        await (await attacker.configure(await vault.getAddress(), target, false)).wait();
+        const recipientBalance = await ethers.provider.getBalance(recipient.address);
+        const secondBefore = Array.from(await vault.proposals(1));
+        await expectEvent(vault.executeProposal(0), "ProposalExecuted", [0n, owners[0].address, attackerAddress, amount]);
+        expect(await attacker.attempted()).to.equal(true);
+        expect(await attacker.nestedSucceeded()).to.equal(false);
+        const error = vault.interface.parseError(await attacker.failureData());
+        expect(error.name).to.equal("Error");
+        expect(error.args[0]).to.equal("Reentrant execution");
+        expect((await vault.proposals(0)).executed).to.equal(true);
+        expect(Array.from(await vault.proposals(1))).to.deep.equal(secondBefore);
+        expect(await vault.getBalance()).to.equal(amount * 2n);
+        expect(await ethers.provider.getBalance(attackerAddress)).to.equal(amount);
+        expect(await ethers.provider.getBalance(recipient.address)).to.equal(recipientBalance);
+
+        // The lock releases after success: a later, separate execution must work.
+        await (await vault.executeProposal(1)).wait();
+        expect((await vault.proposals(1)).executed).to.equal(true);
+        expect(await vault.getBalance()).to.equal(amount);
+        expect(await ethers.provider.getBalance(recipient.address)).to.equal(recipientBalance + amount);
+      });
+    }
+
+    it("rolls back rejected callbacks and releases the lock after failure", async function () {
+      await (await attacker.configure(await vault.getAddress(), 1, true)).wait();
+      const before = Array.from(await vault.proposals(0));
+      await assert.rejects(async () => {
+        await (await vault.executeProposal(0, { gasLimit: 500000 })).wait();
+      }, /ETH transfer failed/);
+      expect(Array.from(await vault.proposals(0))).to.deep.equal(before);
+      expect((await vault.proposals(1)).executed).to.equal(false);
+      expect(await attacker.attempted()).to.equal(false);
+      expect(await vault.getBalance()).to.equal(amount * 3n);
+      expect(await ethers.provider.getBalance(attackerAddress)).to.equal(0n);
+
+      await (await attacker.configure(await vault.getAddress(), 1, false)).wait();
+      await (await vault.executeProposal(0)).wait();
+      expect((await vault.proposals(0)).executed).to.equal(true);
+      expect((await vault.proposals(1)).executed).to.equal(false);
+      expect(await vault.getBalance()).to.equal(amount * 2n);
+      expect(await ethers.provider.getBalance(attackerAddress)).to.equal(amount);
     });
   });
 
